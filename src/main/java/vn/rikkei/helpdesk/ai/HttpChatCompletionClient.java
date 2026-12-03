@@ -7,7 +7,13 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -48,7 +54,16 @@ public class HttpChatCompletionClient implements ChatCompletionClient {
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)))
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = send(request);
+            if (response.statusCode() == 429) {
+                Duration delay = response.headers().firstValue("Retry-After")
+                        .map(this::retryDelay).orElse(Duration.ofMillis(250));
+                if (delay.compareTo(timeout) > 0 || delay.compareTo(Duration.ofSeconds(2)) > 0) {
+                    throw unavailable("Dịch vụ AI tạm thời không khả dụng");
+                }
+                Thread.sleep(delay.toMillis());
+                response = send(request);
+            }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw unavailable("Dịch vụ AI tạm thời không khả dụng");
             }
@@ -65,10 +80,35 @@ public class HttpChatCompletionClient implements ChatCompletionClient {
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw unavailable("Dịch vụ AI tạm thời không khả dụng");
-        } catch (IOException | IllegalArgumentException ex) {
+        } catch (IOException | ExecutionException | TimeoutException ex) {
             throw unavailable("Dịch vụ AI tạm thời không khả dụng");
         } catch (RuntimeException ex) {
             throw unavailable("Dịch vụ AI tạm thời không khả dụng");
+        }
+    }
+
+    private HttpResponse<String> send(HttpRequest request)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        var pending = httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        try {
+            return pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException | TimeoutException ex) {
+            pending.cancel(true);
+            throw ex;
+        }
+    }
+
+    private Duration retryDelay(String value) {
+        try {
+            return Duration.ofSeconds(Math.max(0, Long.parseLong(value.trim())));
+        } catch (NumberFormatException ignored) {
+            try {
+                Duration delay = Duration.between(ZonedDateTime.now(),
+                        ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME));
+                return delay.isNegative() ? Duration.ZERO : delay;
+            } catch (DateTimeParseException ex) {
+                return Duration.ofMillis(250);
+            }
         }
     }
 

@@ -54,6 +54,13 @@ class TicketApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("RESOLVED"))
                 .andExpect(jsonPath("$.resolvedAt").isNotEmpty());
+
+        mvc.perform(patch("/api/tickets/2/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"IN_PROGRESS\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("IN_PROGRESS"))
+                .andExpect(jsonPath("$.resolvedAt").doesNotExist());
     }
 
     @Test
@@ -103,9 +110,13 @@ class TicketApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(2))
                 .andExpect(jsonPath("$[0].id").value(1))
+                .andExpect(jsonPath("$[0].subject").value("Không đăng nhập được"))
+                .andExpect(jsonPath("$[0].priority").value("HIGH"))
                 .andExpect(jsonPath("$[0].hoursOpen").value(30))
                 .andExpect(jsonPath("$[0].slaHours").value(24))
                 .andExpect(jsonPath("$[1].id").value(2))
+                .andExpect(jsonPath("$[1].subject").value("Bị trừ tiền 2 lần"))
+                .andExpect(jsonPath("$[1].priority").value("URGENT"))
                 .andExpect(jsonPath("$[1].hoursOpen").value(6))
                 .andExpect(jsonPath("$[1].slaHours").value(4));
     }

@@ -3,9 +3,12 @@ package vn.rikkei.helpdesk.ai;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -23,7 +26,16 @@ public class TriageService {
 
     private static final Set<String> CATEGORIES = Set.of("ACCOUNT", "BILLING", "TECHNICAL", "SHIPPING");
     private static final Set<String> PRIORITIES = Set.of("LOW", "MEDIUM", "HIGH", "URGENT");
+    private static final long CACHE_TTL = Duration.ofMinutes(5).toNanos();
+    private static final int CACHE_SIZE = 128;
 
+    private final Map<TriageRequest, CachedTriage> cache = Collections.synchronizedMap(
+            new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<TriageRequest, CachedTriage> eldest) {
+                    return size() > CACHE_SIZE;
+                }
+            });
     private final ArticleRepository articleRepository;
     private final ChatCompletionClient chatClient;
     private final ObjectMapper objectMapper;
@@ -39,9 +51,15 @@ public class TriageService {
 
     @Transactional(readOnly = true)
     public TriageResponse triage(TriageRequest request) {
+        TriageRequest key = new TriageRequest(request.subject().trim(), request.body().trim());
+        CachedTriage cached = cache.get(key);
+        if (cached != null && System.nanoTime() - cached.createdAt() < CACHE_TTL) {
+            return cached.response();
+        }
+
         List<Article> articles = articleRepository.findAllByOrderByIdAsc();
         String systemPrompt = systemPrompt(articles);
-        String userPrompt = userPrompt(request);
+        String userPrompt = userPrompt(key);
         ModelSuggestion suggestion = getSuggestion(systemPrompt, userPrompt);
 
         Map<Long, Article> articlesById = new HashMap<>();
@@ -58,8 +76,10 @@ public class TriageService {
             }
         }
         boolean needsReview = suggestion.category() == null || suggestion.priority() == null;
-        return new TriageResponse(suggestion.category(), suggestion.priority(), selected,
+        TriageResponse response = new TriageResponse(suggestion.category(), suggestion.priority(), List.copyOf(selected),
                 suggestion.replyDraft(), needsReview, model);
+        cache.put(key, new CachedTriage(response, System.nanoTime()));
+        return response;
     }
 
     private String systemPrompt(List<Article> articles) {
@@ -80,8 +100,8 @@ public class TriageService {
     private String userPrompt(TriageRequest request) {
         try {
             return objectMapper.writeValueAsString(Map.of(
-                    "subject", request.subject().trim(),
-                    "body", request.body().trim()));
+                    "subject", request.subject(),
+                    "body", request.body()));
         } catch (JsonProcessingException ex) {
             throw new BusinessException(HttpStatus.SERVICE_UNAVAILABLE, "AI_UNAVAILABLE",
                     "Không thể chuẩn bị yêu cầu cho dịch vụ AI");
@@ -186,6 +206,9 @@ public class TriageService {
     }
 
     private record ModelSuggestion(String category, String priority, List<Long> articleIds, String replyDraft) {
+    }
+
+    private record CachedTriage(TriageResponse response, long createdAt) {
     }
 
     private static final class BadModelOutputException extends RuntimeException {

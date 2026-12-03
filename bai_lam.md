@@ -55,6 +55,12 @@ Danh sách cuối prompt được tạo động từ bảng `articles`. `subject
 - LLM trả HTTP lỗi, timeout, mất kết nối hoặc thiếu `choices[0].message.content`: trả `503 AI_UNAVAILABLE`. Khóa API chỉ đọc từ cấu hình/môi trường và không ghi vào log hay response.
 - Request đầu vào sai được Bean Validation chặn với `400 VALIDATION_FAILED` trước khi gọi LLM.
 
+### Kiểm tra các tiêu chí bổ sung
+
+- Bộ nhớ đệm giữ tối đa 128 kết quả thành công trong 5 phút, theo tiêu đề và nội dung đã trim. Test `triageCungYeuCauChiGoiLlmMotLan` gửi hai lần và xác nhận chỉ gọi LLM một lần.
+- Khi nhận HTTP `429`, client thử lại một lần sau thời gian chờ trong `Retry-After`. Nếu thiếu header, thời gian mặc định là 250 ms. Nếu thời gian yêu cầu vượt timeout cấu hình hoặc 2 giây, API trả `503 AI_UNAVAILABLE`. `HttpChatCompletionClientTest` xác minh luồng 429 → 200 và timeout khi body chưa gửi xong.
+- Test `triageTraGoiYVaBaiVietTuDuLieuLlm` đưa câu yêu cầu bỏ qua quy tắc vào nội dung khách hàng và kiểm tra câu đó chỉ xuất hiện trong user message.
+
 ### Một lần AI (trợ lý lập trình) gợi ý sai và bạn phát hiện ra
 
 Khi kiểm tra giới hạn 1.000 ký tự của `replyDraft`, Codex dùng JSONPath `$.replyDraft.length()`. Báo cáo test ghi nhận kết quả `null` cho biểu thức này. Assertion được đổi sang so sánh trực tiếp trường `replyDraft` với `"a".repeat(1000)`. Chạy lại `.\gradlew.bat test` và test đã qua.
